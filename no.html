@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sun(me) &amp; Moon(skyler)</title>
+<style>
+  :root { color-scheme: dark; --bg:#02030a; --fg:#8fa3c8; box-sizing:border-box;
+    padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px); }
+  html,body { height:100%; margin:0; background:var(--bg); }
+  body { display:flex; flex-direction:column; align-items:center; justify-content:center; font:12px/1.4 ui-monospace,Menlo,Consolas,monospace; color:var(--fg); }
+  .wrap { position:relative; width:min(100vw, calc((100vh - 40px) * 960 / 896)); aspect-ratio:960/896; }
+  canvas { width:100%; height:100%; display:block; }
+  .wrap::after { content:""; position:absolute; inset:0; pointer-events:none;
+    background:repeating-linear-gradient(to bottom, rgba(0,0,0,.18) 0 1px, transparent 1px 3px); }
+  #snd { margin-top:8px; padding:6px 14px; font:inherit; color:var(--fg); background:transparent; border:1px solid #2a3552; border-radius:999px; cursor:pointer; }
+  #snd:hover { border-color:var(--fg); }
+  #ytHost, #ytHost iframe { position:fixed; left:0; bottom:0; width:2px; height:2px; opacity:.01; pointer-events:none; }
+</style>
+</head>
+<body>
+<div class="wrap"><canvas id="c" width="960" height="896"></canvas></div>
+<button id="snd" type="button">🔊 Tap for sound</button>
+<script>
+const COLS = 120, ROWS = 64, CW = 8, CH = 14, W = COLS * CW, H = ROWS * CH, CYCLE = 16, ASP = CH / CW;
+const RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const SUN_LO = [140, 51, 13], SUN_HI = [255, 217, 115], MOON_LO = [51, 82, 242], MOON_HI = [140, 184, 255];
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+
+const N = 256;
+function valueNoise(scale, seed) {
+  const r = rng(seed), g = N / scale + 3 | 0, grid = Float32Array.from({ length: g * g }, r), out = new Float32Array(N * N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const fy = y / scale, fx = x / scale, y0 = fy | 0, x0 = fx | 0;
+    const ty = (fy - y0) ** 2 * (3 - 2 * (fy - y0)), tx = (fx - x0) ** 2 * (3 - 2 * (fx - x0));
+    const a = grid[y0 * g + x0], b = grid[y0 * g + x0 + 1], c = grid[(y0 + 1) * g + x0], d = grid[(y0 + 1) * g + x0 + 1];
+    out[y * N + x] = (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
+  }
+  return out;
+}
+function fbm(base, seed, oct) {
+  const out = new Float32Array(N * N); let amp = 1, tot = 0;
+  for (let o = 0; o < oct; o++) { const n = valueNoise(base / 2 ** o, seed + o); for (let i = 0; i < out.length; i++) out[i] += amp * n[i]; tot += amp; amp *= .5; }
+  for (let i = 0; i < out.length; i++) out[i] /= tot;
+  return out;
+}
+class Body {
+  constructor(kind, radius, seed) {
+    this.kind = kind; this.R = radius; this.tex = fbm(24, seed, 5); this.tex2 = fbm(6, seed + 50, 3);
+    if (kind === "moon") {
+      const r = rng(seed);
+      for (let k = 0; k < 70; k++) {
+        const cy = r() * N, cx = r() * N, rad = 3 + r() * 11;
+        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+          let dx = Math.abs(x - cx); dx = Math.min(dx, N - dx);
+          const d = Math.hypot(y - cy, dx) / rad;
+          this.tex[y * N + x] -= .35 * Math.exp(-d * d * 2.2) - .25 * Math.exp(-((d - 1) ** 2) * 9);
+        }
+      }
+      let mn = 1e9, mx = -1e9; for (const v of this.tex) { mn = Math.min(mn, v); mx = Math.max(mx, v); }
+      for (let i = 0; i < this.tex.length; i++) this.tex[i] = (this.tex[i] - mn) / (mx - mn + 1e-9);
+    }
+  }
+  draw(cx, cy, t, light, chars, cols, covered) {
+    const ang = t * (this.kind === "moon" ? .35 : .18), ca = Math.cos(ang), sa = Math.sin(ang), R = this.R;
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+      const px = (x + .5 - cx) / (R * ASP), py = (y + .5 - cy) / R, r2 = px * px + py * py;
+      if (r2 >= 1) continue;
+      const rr = Math.sqrt(r2);
+      if ((1 - rr) * R * .9 <= .05) continue;
+      const pz = Math.sqrt(1 - r2), rx = px * ca + pz * sa, rz = -px * sa + pz * ca;
+      const lon = Math.atan2(rx, rz) / (2 * Math.PI) + .5, lat = Math.asin(clamp(-py, -1, 1)) / Math.PI + .5;
+      const i = clamp(lat * (N - 1) | 0, 0, N - 1) * N + clamp(lon * (N - 1) | 0, 0, N - 1), tex = this.tex[i], tex2 = this.tex2[i];
+      let b, mix, gain, lo, hi;
+      if (this.kind === "sun") {
+        const boil = .5 + .5 * Math.sin(tex2 * 18 + t * 1.4), spots = clamp((.38 - tex) * 5);
+        b = clamp(Math.pow(pz, .55) * (.62 + .28 * tex + .1 * boil) * (1 - .55 * spots) * 1.15);
+        mix = clamp(.25 + .75 * b); gain = clamp(b * 1.3 + .25); lo = SUN_LO; hi = SUN_HI;
+      } else {
+        const lam = clamp(px * light[0] + py * light[1] + pz * light[2]);
+        b = clamp((.30 + .85 * Math.pow(lam, .7)) * (.6 + .55 * tex));
+        mix = b; gain = clamp(b * 1.1 + .4); lo = MOON_LO; hi = MOON_HI;
+      }
+      const o = y * COLS + x;
+      chars[o] = RAMP[clamp(b * (RAMP.length - 1) | 0, 0, RAMP.length - 1)];
+      cols[o] = [0, 1, 2].map(k => (lo[k] * (1 - mix) + hi[k] * mix) * gain | 0);
+      covered[o] = 1;
+    }
+  }
+}
+const SUN = new Body("sun", 13, 3), MOON = new Body("moon", 11, 11);
+
+// ---- stars ----
+const R0 = rng(7), STARS = Array.from({ length: 210 }, () => ({
+  r: R0() * ROWS | 0, c: R0() * COLS | 0, mag: R0() ** 2.2, ph: R0() * 6.283, rate: .6 + R0() * 1.8, tint: R0() }));
+function stampStars(chars, cols, covered, t) {
+  for (const s of STARS) {
+    const o = s.r * COLS + s.c; if (covered[o]) continue;
+    const b = s.mag * (.55 + .45 * Math.sin(t * s.rate + s.ph)) * .9 + .12, k = Math.min(1, b + .2);
+    const col = [0, 1, 2].map(i => ([191, 217, 255][i] * (1 - s.tint) + [255, 235, 191][i] * s.tint) * k | 0);
+    chars[o] = s.mag < .35 ? "." : s.mag < .7 ? "+" : "*"; cols[o] = col;
+    if (s.mag > .72 && b > .45) {
+      const n = 2 + 5 * (b - .45) | 0;
+      for (let k2 = 1; k2 <= n; k2++) {
+        const a = (1 - k2 / (n + 1)) * b, c2 = col.map(v => v * a | 0);
+        for (const [dr, dc, g] of [[0, -k2, "-"], [0, k2, "-"], [-(k2 >> 1) - 1, 0, "|"], [(k2 >> 1) + 1, 0, "|"]]) {
+          const r = s.r + dr, c = s.c + dc, p = r * COLS + c;
+          if (r >= 0 && r < ROWS && c >= 0 && c < COLS && !covered[p] && chars[p] === " ") { chars[p] = g; cols[p] = c2; }
+        }
+      }
+    }
+  }
+}
+
+
+function positions(t) {
+  const phase = Math.PI * (.5 - .5 * Math.cos(2 * Math.PI * t / CYCLE)), sep = .5 * .62 * COLS * Math.cos(phase), cy = ROWS * .52, bob = 1.2 * Math.sin(phase);
+  return [[COLS / 2 + sep, cy - bob], [COLS / 2 - sep, cy + bob]];
+}
+
+function frame(t) {
+  const [[sx, sy], [mx, my]] = positions(t);
+  const chars = new Array(ROWS * COLS).fill(" "), cols = new Array(ROWS * COLS), covered = new Uint8Array(ROWS * COLS);
+  const dx = sx - mx, dy = sy - my, L = Math.hypot(dx, dy) + 1e-6, light = [dx / L * .8, dy / L * .8, .55];
+  SUN.draw(sx, sy, t, light, chars, cols, covered);
+  MOON.draw(mx, my, t, light, chars, cols, covered);   
+  stampStars(chars, cols, covered, t);
+
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#02030a"; ctx.fillRect(0, 0, W, H);
+  // soft glow behind each body
+  ctx.globalCompositeOperation = "lighter";
+  for (const [x, y, r, c] of [[sx, sy, SUN.R, "255,170,60"], [mx, my, MOON.R, "70,110,255"]]) {
+    const gx = x * CW, gy = y * CH, g = ctx.createRadialGradient(gx, gy, 0, gx, gy, r * CH * 1.9);
+    g.addColorStop(0, `rgba(${c},.20)`); g.addColorStop(.55, `rgba(${c},.07)`); g.addColorStop(1, `rgba(${c},0)`);
+    ctx.fillStyle = g; ctx.fillRect(gx - r * CH * 2, gy - r * CH * 2, r * CH * 4, r * CH * 4);
+  }
+  ctx.globalCompositeOperation = "source-over";
+  ctx.font = `${CH - 2}px ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (let o = 0; o < chars.length; o++) {
+    if (chars[o] === " ") continue;
+    const c = cols[o]; ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+    ctx.fillText(chars[o], (o % COLS) * CW + CW / 2, (o / COLS | 0) * CH + CH / 2);
+  }
+}
+
+let t = 0, last = performance.now();
+function loop(now) {
+  t += Math.min(.1, (now - last) / 1000);   
+  last = now; frame(t); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+
+const YT_ID = "dYf8EbJ6n94", AUDIO_FILE = "";
+const snd = document.getElementById("snd");
+let yt = null, ytReady = false, wantPlay = false, fileAudio = null;
+
+if (AUDIO_FILE) {
+  fileAudio = new Audio(AUDIO_FILE); fileAudio.loop = true;
+} else {
+  const host = document.createElement("div");
+  host.id = "ytHost"; document.body.appendChild(host);
+  const tag = document.createElement("script"); tag.src = "https://www.youtube.com/iframe_api"; document.head.appendChild(tag);
+  window.onYouTubeIframeAPIReady = () => {
+    yt = new YT.Player("ytHost", {
+      width: 2, height: 2, videoId: YT_ID,
+      playerVars: { playsinline: 1, controls: 0, loop: 1, playlist: YT_ID, rel: 0, modestbranding: 1 },
+      events: { onReady: () => { ytReady = true; if (wantPlay) startYT(); },
+                onStateChange: e => { if (e.data === YT.PlayerState.ENDED) yt.playVideo(); } }
+    });
+  };
+}
+function startYT() { yt.unMute(); yt.setVolume(100); yt.playVideo(); }
+let soundOn = false;
+snd.addEventListener("click", () => {          
+  soundOn = !soundOn;
+  snd.textContent = soundOn ? "🔇 Mute" : "🔊 Tap for sound";
+  if (fileAudio) { soundOn ? fileAudio.play() : fileAudio.pause(); return; }
+  wantPlay = soundOn;
+  if (ytReady) { soundOn ? startYT() : yt.pauseVideo(); }
+});
+</script>
+</body>
+</html>
